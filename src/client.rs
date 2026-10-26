@@ -112,7 +112,7 @@ impl AsyncClient {
         R: futures::AsyncRead + Send + Unpin,
         W: futures::AsyncWrite + Send + Unpin,
     {
-        use futures::{channel::mpsc, StreamExt};
+        use futures::{channel::mpsc, AsyncWriteExt, StreamExt};
         let (event_tx, event_recv) = mpsc::unbounded::<Event>();
         let (cmd_tx, mut cmd_recv) = mpsc::unbounded::<Command>();
 
@@ -130,7 +130,7 @@ impl AsyncClient {
                             let raw_req = state
                                 .track_request(&mut next_id, req)
                                 .map(|raw_req| raw_req.with_auth(authorization.clone()));
-                            crate::io::async_write(&mut writer, raw_req).await?;
+                            writer.write_all(&crate::io::encode(raw_req)).await?;
                         },
                         Some(Command::SetAuthorization(new_authorization)) => {
                             authorization = new_authorization;
@@ -384,7 +384,7 @@ impl BlockingClient {
                             .unwrap()
                             .track_request(&mut next_id, req)
                             .map(|raw_req| raw_req.with_auth(authorization.clone()));
-                        crate::io::blocking_write(&mut writer, raw_req)?;
+                        std::io::Write::write_all(&mut writer, &crate::io::encode(raw_req))?;
                     }
                     Command::SetAuthorization(new_authorization) => {
                         authorization = new_authorization;
