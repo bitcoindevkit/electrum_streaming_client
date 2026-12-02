@@ -80,7 +80,8 @@ fn feerate_from_btc_per_kb_f32<E: Error>(btc_per_kvb: f32) -> Result<bitcoin::Fe
     if btc_per_kvb.is_sign_negative() {
         return Err(E::custom("expected non-negative fee rate in BTC/kvB"));
     }
-    let sat_per_kwu = btc_per_kvb * (100_000_000.0 / 4.0);
+    // Round rather than truncate so `f32` error does not shift the rate down by 1 sat/kwu.
+    let sat_per_kwu = (btc_per_kvb * (100_000_000.0 / 4.0)).round();
     Ok(bitcoin::FeeRate::from_sat_per_kwu(sat_per_kwu as _))
 }
 
@@ -137,7 +138,8 @@ where
     D: Deserializer<'de>,
 {
     let sat_per_vb = f32::deserialize(deserializer)?;
-    let sat_per_kwu = sat_per_vb * (1000.0 / 4.0);
+    // Round rather than truncate so `f32` error does not shift the rate down by 1 sat/kwu.
+    let sat_per_kwu = (sat_per_vb * (1000.0 / 4.0)).round();
     Ok(bitcoin::FeeRate::from_sat_per_kwu(sat_per_kwu as _))
 }
 

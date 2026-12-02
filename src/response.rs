@@ -649,6 +649,26 @@ mod tests {
         });
     }
 
+    /// Values that are not exactly representable as `f32` must still come back unchanged.
+    #[test]
+    fn round_trip_fee_rates_do_not_drift() {
+        for sat_per_kwu in [1, 251, 253, 1_001, 25_003, 1_000_003] {
+            let fee_rate = bitcoin::FeeRate::from_sat_per_kwu(sat_per_kwu);
+            assert_round_trip(EstimateFeeResp {
+                fee_rate: Some(fee_rate),
+            });
+            assert_round_trip(MempoolInfoResp {
+                mempoolminfee: fee_rate,
+                minrelaytxfee: fee_rate,
+                incrementalrelayfee: fee_rate,
+            });
+            assert_round_trip(FeePair {
+                fee_rate,
+                weight: bitcoin::Weight::from_vb(1_000).expect("must not overflow"),
+            });
+        }
+    }
+
     /// `FeePair` must go back out as the Electrum `[fee_rate, vsize]` pair, not as an object.
     #[test]
     fn fee_pair_serializes_as_pair() {
