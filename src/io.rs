@@ -83,7 +83,15 @@ impl<R> ReadStreamer<R> {
 
     fn _enqueue_from_buf(&mut self) -> bool {
         match self.buf.pop() {
-            Some(b) => assert_eq!(b, b'\n'),
+            Some(b'\n') => {}
+            // `read_until` only returns without the delimiter at EOF.
+            Some(_) => {
+                self.err = Some(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "stream ended in the middle of a message",
+                ));
+                return false;
+            }
             None => return false,
         }
         match serde_json::from_slice::<RawOneOrMany<RawIncoming>>(&self.buf) {
@@ -178,7 +186,8 @@ where
 {
     let mut b = serde_json::to_vec(&msg.into()).expect("must serialize");
     b.push(b'\n');
-    writer.write_all(&b)
+    writer.write_all(&b)?;
+    writer.flush()
 }
 
 /// Asynchronously writes a JSON-RPC request or batch to an async writer, followed by a newline.
@@ -200,7 +209,8 @@ where
     use futures::AsyncWriteExt;
     let mut b = serde_json::to_vec(&msg.into()).expect("must serialize");
     b.push(b'\n');
-    writer.write_all(&b).await
+    writer.write_all(&b).await?;
+    writer.flush().await
 }
 
 /// Asynchronously writes a JSON-RPC request or batch to a tokio async writer, followed by a newline.
@@ -215,5 +225,36 @@ where
     use tokio::io::AsyncWriteExt;
     let mut b = serde_json::to_vec(&msg.into()).expect("must serialize");
     b.push(b'\n');
-    writer.write_all(&b).await
+    writer.write_all(&b).await?;
+    writer.flush().await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ReadStreamer;
+
+    const PARTIAL: &[u8] =
+        b"{\"jsonrpc\":\"2.0\",\"method\":\"x\",\"params\":[]}\n{\"jsonrpc\":\"2.0\",\"id\"";
+
+    #[test]
+    fn eof_mid_message_is_unexpected_eof() {
+        let mut streamer = ReadStreamer::new(PARTIAL);
+        assert!(matches!(streamer.next(), Some(Ok(_))));
+        let err = streamer.next().unwrap().unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::UnexpectedEof);
+        assert!(streamer.next().is_none());
+    }
+
+    #[test]
+    fn async_eof_mid_message_is_unexpected_eof() {
+        use futures::StreamExt;
+
+        let mut streamer = ReadStreamer::new(futures::io::Cursor::new(PARTIAL));
+        futures::executor::block_on(async {
+            assert!(matches!(streamer.next().await, Some(Ok(_))));
+            let err = streamer.next().await.unwrap().unwrap_err();
+            assert_eq!(err.kind(), std::io::ErrorKind::UnexpectedEof);
+            assert!(streamer.next().await.is_none());
+        });
+    }
 }
