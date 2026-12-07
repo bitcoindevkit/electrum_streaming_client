@@ -91,6 +91,29 @@ pub enum RawIncoming {
     Response(RawResponse),
 }
 
+/// An authorization token that is redacted in debug output and serialized as a string.
+#[derive(Clone, serde::Serialize)]
+#[serde(transparent)]
+pub struct AuthorizationToken(String);
+
+impl From<String> for AuthorizationToken {
+    fn from(token: String) -> Self {
+        Self(token)
+    }
+}
+
+impl From<&str> for AuthorizationToken {
+    fn from(token: &str) -> Self {
+        Self(token.to_owned())
+    }
+}
+
+impl std::fmt::Debug for AuthorizationToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<redacted>")
+    }
+}
+
 /// A raw JSON-RPC request to be sent to the Electrum server.
 ///
 /// This struct is constructed before serialization and sending. It includes all required
@@ -108,19 +131,30 @@ pub struct RawRequest {
 
     /// The parameters passed to the method.
     pub params: Vec<Value>,
+
+    /// Optional authorization token.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub authorization: Option<AuthorizationToken>,
 }
 
 impl RawRequest {
     /// Constructs a new JSON-RPC request with the given ID, method, and parameters.
     ///
-    /// This sets the JSON-RPC version to `"2.0"`.
+    /// Uses JSON-RPC `"2.0"`. Use [`Self::with_auth`] to set authorization.
     pub fn new(id: u32, method: CowStr, params: Vec<Value>) -> Self {
         Self {
             jsonrpc: JSONRPC_VERSION_2_0.into(),
             id,
             method,
             params,
+            authorization: None,
         }
+    }
+
+    /// Sets or clears the authorization token.
+    pub fn with_auth(mut self, authorization: Option<AuthorizationToken>) -> Self {
+        self.authorization = authorization;
+        self
     }
 
     pub fn from_request<Req: Request>(id: u32, req: Req) -> Self {
@@ -205,3 +239,72 @@ impl std::fmt::Display for ResponseError {
 }
 
 impl std::error::Error for ResponseError {}
+
+#[cfg(test)]
+mod tests {
+    use super::RawRequest;
+
+    #[test]
+    fn serialization_without_auth() {
+        let request = RawRequest::new(1, "server.ping".into(), vec![]);
+        let json = serde_json::to_value(request).unwrap();
+
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "server.ping",
+                "params": []
+            })
+        );
+    }
+
+    #[test]
+    fn serialization_with_auth() {
+        let request = RawRequest::new(1, "blockchain.block.header".into(), vec![42.into()])
+            .with_auth(Some("test-token".into()));
+        let json = serde_json::to_value(request).unwrap();
+
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "blockchain.block.header",
+                "params": [42],
+                "authorization": "test-token"
+            })
+        );
+    }
+
+    #[test]
+    fn clearing_auth() {
+        let request = RawRequest::new(1, "server.ping".into(), vec![])
+            .with_auth(Some("test-token".into()))
+            .with_auth(None);
+        let json = serde_json::to_value(request).unwrap();
+
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "server.ping",
+                "params": []
+            })
+        );
+    }
+
+    #[test]
+    fn debug_redacts_auth() {
+        let token = "secret-token";
+        let request =
+            RawRequest::new(1, "server.ping".into(), vec![]).with_auth(Some(token.into()));
+
+        for debug in [format!("{request:?}"), format!("{request:#?}")] {
+            assert!(debug.contains("<redacted>"));
+            assert!(!debug.contains(token));
+        }
+    }
+}
