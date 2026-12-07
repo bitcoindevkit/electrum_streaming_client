@@ -2,6 +2,7 @@ use crate::pending_request::{PendingRequest, RequestExt};
 use crate::*;
 
 /// A message sent from a client handle ([`AsyncClient`] or [`BlockingClient`]) to its worker.
+#[derive(Debug)]
 pub enum Command {
     /// Send one or more requests to the Electrum server.
     ///
@@ -10,19 +11,7 @@ pub enum Command {
     Request(RawOneOrMany<PendingRequest>),
 
     /// Set or clear the authorization token attached to requests.
-    SetAuthorization(Option<String>),
-}
-
-impl std::fmt::Debug for Command {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Request(req) => f.debug_tuple("Request").field(req).finish(),
-            Self::SetAuthorization(authorization) => f
-                .debug_tuple("SetAuthorization")
-                .field(&authorization.as_ref().map(|_| REDACTED_AUTHORIZATION))
-                .finish(),
-        }
-    }
+    SetAuthorization(Option<AuthorizationToken>),
 }
 
 // --- Async client type aliases ---
@@ -131,7 +120,7 @@ impl AsyncClient {
             crate::io::ReadStreamer::new(futures::io::BufReader::new(reader)).fuse();
         let mut state = RequestTracker::new();
         let mut next_id = 0_u32;
-        let mut authorization = None::<String>;
+        let mut authorization = None;
 
         let fut = async move {
             loop {
@@ -222,6 +211,7 @@ impl AsyncClient {
         &self,
         authorization: Option<String>,
     ) -> Result<(), AsyncRequestSendError> {
+        let authorization = authorization.map(AuthorizationToken::from);
         self.tx
             .unbounded_send(Command::SetAuthorization(authorization))
     }
@@ -385,7 +375,7 @@ impl BlockingClient {
         });
         let write_join = std::thread::spawn(move || -> std::io::Result<()> {
             let mut next_id = 0_u32;
-            let mut authorization = None::<String>;
+            let mut authorization = None;
             for cmd in cmd_recv {
                 match cmd {
                     Command::Request(req) => {
@@ -420,6 +410,7 @@ impl BlockingClient {
         &self,
         authorization: Option<String>,
     ) -> Result<(), BlockingRequestSendError> {
+        let authorization = authorization.map(AuthorizationToken::from);
         self.tx.send(Command::SetAuthorization(authorization))
     }
 

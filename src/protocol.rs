@@ -13,8 +13,6 @@ use crate::{CowStr, Request};
 /// Always set to `"2.0"` per the Electrum protocol specification.
 pub const JSONRPC_VERSION_2_0: &str = "2.0";
 
-pub(crate) const REDACTED_AUTHORIZATION: &str = "<redacted>";
-
 /// Represents the `jsonrpc` version field in JSON-RPC messages.
 ///
 /// In Electrum, this is always the string `"2.0"`, as required by the JSON-RPC 2.0 specification.
@@ -93,11 +91,34 @@ pub enum RawIncoming {
     Response(RawResponse),
 }
 
+/// An authorization token that is redacted in debug output and serialized as a string.
+#[derive(Clone, serde::Serialize)]
+#[serde(transparent)]
+pub struct AuthorizationToken(String);
+
+impl From<String> for AuthorizationToken {
+    fn from(token: String) -> Self {
+        Self(token)
+    }
+}
+
+impl From<&str> for AuthorizationToken {
+    fn from(token: &str) -> Self {
+        Self(token.to_owned())
+    }
+}
+
+impl std::fmt::Debug for AuthorizationToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<redacted>")
+    }
+}
+
 /// A raw JSON-RPC request to be sent to the Electrum server.
 ///
 /// This struct is constructed before serialization and sending. It includes all required
 /// JSON-RPC fields for method calls.
-#[derive(Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct RawRequest {
     /// The JSON-RPC version string (usually `"2.0"`).
     pub jsonrpc: CowStr,
@@ -113,7 +134,7 @@ pub struct RawRequest {
 
     /// Optional authorization token.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub authorization: Option<String>,
+    pub authorization: Option<AuthorizationToken>,
 }
 
 impl RawRequest {
@@ -131,28 +152,13 @@ impl RawRequest {
     }
 
     /// Sets or clears the authorization token.
-    pub fn with_auth(mut self, authorization: Option<String>) -> Self {
+    pub fn with_auth(mut self, authorization: Option<AuthorizationToken>) -> Self {
         self.authorization = authorization;
         self
     }
 
     pub fn from_request<Req: Request>(id: u32, req: Req) -> Self {
         (id, req).into()
-    }
-}
-
-impl std::fmt::Debug for RawRequest {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("RawRequest")
-            .field("jsonrpc", &self.jsonrpc)
-            .field("id", &self.id)
-            .field("method", &self.method)
-            .field("params", &self.params)
-            .field(
-                "authorization",
-                &self.authorization.as_ref().map(|_| REDACTED_AUTHORIZATION),
-            )
-            .finish()
     }
 }
 
