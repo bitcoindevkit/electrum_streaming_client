@@ -112,7 +112,7 @@ impl AsyncClient {
         R: futures::AsyncRead + Send + Unpin,
         W: futures::AsyncWrite + Send + Unpin,
     {
-        use futures::{channel::mpsc, StreamExt};
+        use futures::{channel::mpsc, AsyncWriteExt, StreamExt};
         let (event_tx, event_recv) = mpsc::unbounded::<Event>();
         let (cmd_tx, mut cmd_recv) = mpsc::unbounded::<Command>();
 
@@ -130,7 +130,8 @@ impl AsyncClient {
                             let raw_req = state
                                 .track_request(&mut next_id, req)
                                 .map(|raw_req| raw_req.with_auth(authorization.clone()));
-                            crate::io::async_write(&mut writer, raw_req).await?;
+                            writer.write_all(&crate::io::encode(raw_req)).await?;
+                            writer.flush().await?;
                         },
                         Some(Command::SetAuthorization(new_authorization)) => {
                             authorization = new_authorization;
@@ -384,7 +385,8 @@ impl BlockingClient {
                             .unwrap()
                             .track_request(&mut next_id, req)
                             .map(|raw_req| raw_req.with_auth(authorization.clone()));
-                        crate::io::blocking_write(&mut writer, raw_req)?;
+                        std::io::Write::write_all(&mut writer, &crate::io::encode(raw_req))?;
+                        std::io::Write::flush(&mut writer)?;
                     }
                     Command::SetAuthorization(new_authorization) => {
                         authorization = new_authorization;
@@ -496,7 +498,7 @@ impl BlockingClient {
 
 #[cfg(test)]
 mod tests {
-    use super::Command;
+    use super::{AsyncClient, BlockingClient, Command};
 
     #[test]
     fn command_debug_redacts_auth() {
@@ -507,5 +509,63 @@ mod tests {
             assert!(debug.contains("<redacted>"));
             assert!(!debug.contains(token));
         }
+    }
+
+    /// Checks that the async client flushes the writer after writing a request.
+    #[test]
+    fn async_client_flushes_buffered_writer() {
+        use futures::TryStreamExt;
+        use std::future::Future;
+        use std::task::{Context, Poll};
+
+        let reader = futures::stream::pending::<std::io::Result<&[u8]>>().into_async_read();
+        let mut writer = futures::io::BufWriter::new(Vec::new());
+        let (client, _events, worker) = AsyncClient::new(reader, &mut writer);
+        client.send_event_request(crate::request::Ping).unwrap();
+
+        let mut worker = Box::pin(worker);
+        let waker = futures::task::noop_waker();
+        let mut cx = Context::from_waker(&waker);
+        assert!(matches!(worker.as_mut().poll(&mut cx), Poll::Pending));
+
+        // Release the borrow so we can inspect the writer before it is dropped.
+        drop(worker);
+        assert!(
+            writer.get_ref().ends_with(b"\n"),
+            "buffered writer must be flushed after each request"
+        );
+    }
+
+    /// Checks that the blocking client flushes the writer after writing a request.
+    #[test]
+    fn blocking_client_flushes_buffered_writer() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        struct ChannelWriter(mpsc::Sender<Vec<u8>>);
+        impl std::io::Write for ChannelWriter {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.send(buf.to_vec()).unwrap();
+                Ok(buf.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let (tx, rx) = mpsc::channel();
+        let (client, _events, read_join, write_join) =
+            BlockingClient::new(std::io::empty(), std::io::BufWriter::new(ChannelWriter(tx)));
+        client.send_event_request(crate::request::Ping).unwrap();
+
+        let written = rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("buffered writer must be flushed after each request");
+        assert!(written.ends_with(b"\n"));
+
+        drop(client);
+        read_join.join().unwrap().unwrap();
+        write_join.join().unwrap().unwrap();
     }
 }
