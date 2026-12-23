@@ -356,7 +356,7 @@ impl BlockingClient {
         let (cmd_tx, cmd_recv) = channel::<Command>();
         let incoming_stream = crate::io::ReadStreamer::new(std::io::BufReader::new(reader));
         let read_state = std::sync::Arc::new(std::sync::Mutex::new(RequestTracker::new()));
-        let write_state = std::sync::Arc::clone(&read_state);
+        let write_state = std::sync::Arc::downgrade(&read_state);
 
         let read_join = std::thread::spawn(move || -> std::io::Result<()> {
             for incoming_res in incoming_stream {
@@ -379,12 +379,26 @@ impl BlockingClient {
             for cmd in cmd_recv {
                 match cmd {
                     Command::Request(req) => {
-                        let raw_req = write_state
+                        // Only the reader can complete requests, so stop once it has exited.
+                        let Some(state) = write_state.upgrade() else {
+                            break;
+                        };
+                        let first_id = next_id;
+                        let raw_req = state
                             .lock()
                             .unwrap()
                             .track_request(&mut next_id, req)
                             .map(|raw_req| raw_req.with_auth(authorization.clone()));
-                        crate::io::blocking_write(&mut writer, raw_req)?;
+                        // Holding `state` while writing would keep pending requests alive if the
+                        // reader exits.
+                        drop(state);
+                        if let Err(err) = crate::io::blocking_write(&mut writer, raw_req) {
+                            // The reader may still be alive and waiting for earlier responses.
+                            if let Some(state) = write_state.upgrade() {
+                                state.lock().unwrap().cancel_range(first_id, next_id);
+                            }
+                            return Err(err);
+                        }
                     }
                     Command::SetAuthorization(new_authorization) => {
                         authorization = new_authorization;

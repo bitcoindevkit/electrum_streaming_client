@@ -82,6 +82,15 @@ impl RequestTracker {
         self.pending.clear();
     }
 
+    /// Drops pending requests with IDs in `first_id..end_id`, which may wrap around.
+    pub(crate) fn cancel_range(&mut self, first_id: u32, end_id: u32) {
+        let mut id = first_id;
+        while id != end_id {
+            self.pending.remove(&id);
+            id = id.wrapping_add(1);
+        }
+    }
+
     /// Returns an iterator over all pending requests that have been registered with
     /// [`RequestTracker::track_request`] but have not yet received a response.
     ///
@@ -218,3 +227,22 @@ impl std::fmt::Display for ProcessError {
 }
 
 impl std::error::Error for ProcessError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancel_range_wraps_around() {
+        let ping = || PendingRequest::event(request::Ping);
+        let mut tracker = RequestTracker::new();
+        let mut next_id = u32::MAX - 1;
+        tracker.track_request(&mut next_id, ping());
+
+        let first_id = next_id;
+        tracker.track_request(&mut next_id, vec![ping(), ping()]);
+        tracker.cancel_range(first_id, next_id);
+
+        assert!(tracker.pending.keys().eq([&(u32::MAX - 1)]));
+    }
+}
