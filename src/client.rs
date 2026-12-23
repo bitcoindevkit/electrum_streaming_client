@@ -356,9 +356,12 @@ impl BlockingClient {
         let (cmd_tx, cmd_recv) = channel::<Command>();
         let incoming_stream = crate::io::ReadStreamer::new(std::io::BufReader::new(reader));
         let read_state = std::sync::Arc::new(std::sync::Mutex::new(RequestTracker::new()));
-        let write_state = std::sync::Arc::clone(&read_state);
+        let write_state = std::sync::Arc::downgrade(&read_state);
 
         let read_join = std::thread::spawn(move || -> std::io::Result<()> {
+            // Make this a local so that events close before `read_state` is dropped, as a dropped
+            // callback may wait for that.
+            let event_tx = event_tx;
             for incoming_res in incoming_stream {
                 let event_opt = read_state
                     .lock()
@@ -376,15 +379,38 @@ impl BlockingClient {
         let write_join = std::thread::spawn(move || -> std::io::Result<()> {
             let mut next_id = 0_u32;
             let mut authorization = None;
-            for cmd in cmd_recv {
+            for cmd in &cmd_recv {
                 match cmd {
                     Command::Request(req) => {
-                        let raw_req = write_state
+                        // Always close the queue before dropping callbacks, which may send or wait for
+                        // requests.
+                        let Some(state) = write_state.upgrade() else {
+                            drop(cmd_recv);
+                            break;
+                        };
+                        let first_id = next_id;
+                        let raw_req = state
                             .lock()
                             .unwrap()
                             .track_request(&mut next_id, req)
                             .map(|raw_req| raw_req.with_auth(authorization.clone()));
-                        crate::io::blocking_write(&mut writer, raw_req)?;
+                        // Release `state` before writing, so that the reader can cancel requests by
+                        // exiting. If it already has, they are dropped here.
+                        if let Some(state) = std::sync::Arc::into_inner(state) {
+                            drop(cmd_recv);
+                            drop(state);
+                            break;
+                        }
+                        if let Err(err) = crate::io::blocking_write(&mut writer, raw_req) {
+                            drop(cmd_recv);
+                            let canceled = write_state
+                                .upgrade()
+                                .map(|state| state.lock().unwrap().cancel_range(first_id, next_id));
+                            // Drop these only after releasing the lock and `state`, as a callback may
+                            // wait for an earlier request.
+                            drop(canceled);
+                            return Err(err);
+                        }
                     }
                     Command::SetAuthorization(new_authorization) => {
                         authorization = new_authorization;
