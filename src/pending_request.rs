@@ -259,6 +259,8 @@ impl BatchRequest {
     /// The callback will be invoked with the deserialized response (or error) once the server
     /// replies. The callback is type-erased internally, so it works for both async and blocking
     /// clients.
+    ///
+    /// Do not wait for a response or event inside the callback. This can hang the client.
     pub fn request<Req, F>(&mut self, req: Req, callback: F)
     where
         Req: RequestExt + Send + Sync + 'static,
