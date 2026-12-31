@@ -42,6 +42,9 @@ impl Event {
             Event::Response(CompletedRequest::HeadersWithCheckpoint { req, resp }) => {
                 Some((req.start_height..).zip(resp.headers.clone()).collect())
             }
+            Event::Response(CompletedRequest::HeadersSubscribe { resp, .. }) => {
+                Some(vec![(resp.height, resp.header)])
+            }
             Event::Notification(Notification::Header(n)) => Some(vec![(n.height(), *n.header())]),
             _ => None,
         }
@@ -218,3 +221,20 @@ impl std::fmt::Display for ProcessError {
 }
 
 impl std::error::Error for ProcessError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn try_to_headers_includes_initial_headers_subscribe_response() {
+        let height = 840_000;
+        let header = bitcoin::constants::genesis_block(bitcoin::Network::Bitcoin).header;
+        let event = Event::Response(CompletedRequest::HeadersSubscribe {
+            req: request::HeadersSubscribe,
+            resp: response::HeadersSubscribeResp { header, height },
+        });
+
+        assert_eq!(event.try_to_headers(), Some(vec![(height, header)]));
+    }
+}
