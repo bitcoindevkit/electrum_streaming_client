@@ -32,6 +32,6 @@ ignore = [
     "RUSTSEC-2026-0381",
     "RUSTSEC-2026-0382",
 
-    # pin-utils through nix 0.25 and async-std. electrsd 0.44 upgrades nix.
+    # pin-utils through nix 0.25. electrsd 0.44 upgrades nix.
     "RUSTSEC-2026-0441",
 ]
